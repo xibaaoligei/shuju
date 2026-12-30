@@ -239,9 +239,10 @@
 
     if (appState.userBatch && appState.userBatch.batch) {
       const base = Array.isArray(payload.batches) ? payload.batches : [];
+      // 默认始终展示最新公开数据；本地导入批次放在后面，刷新后不会抢占默认视图。
       payload.batches = [
-        appState.userBatch.batch,
-        ...base.filter(batch => batch.id !== appState.userBatch.batch.id)
+        ...base.filter(batch => batch.id !== appState.userBatch.batch.id),
+        appState.userBatch.batch
       ];
     }
 
@@ -298,10 +299,11 @@
     if (path === "/api/periods") return jsonResponse(payload.periods || { periods: [], default: "" });
     if (path === "/api/index-data") {
       const batchId = Number(parsed.searchParams.get("batch_id"));
-      if (appState.userBatch && appState.userBatch.indexData &&
-          (!batchId || Number(appState.userBatch.batch.id) === batchId)) {
+      if (batchId && appState.userBatch && appState.userBatch.indexData &&
+          Number(appState.userBatch.batch.id) === batchId) {
         return jsonResponse(appState.userBatch.indexData);
       }
+      // 不指定批次时约定为「最新公开数据」，而不是本地导入
       return jsonResponse(appState.staticIndexData || { data: [], columns: [], batch: null });
     }
     if (path.startsWith("/api/index-data/")) {
@@ -475,6 +477,17 @@
   });
 
   // ── 页面装饰 ─────────────────────────────────────────────
+  let onlineToastTimer = 0;
+
+  function showOnlineToast(message) {
+    const toast = document.getElementById("toast");
+    if (!toast) return;
+    window.clearTimeout(onlineToastTimer);
+    toast.textContent = message;
+    toast.classList.add("show");
+    onlineToastTimer = window.setTimeout(() => toast.classList.remove("show"), 3600);
+  }
+
   function decoratePage() {
     const title = document.title;
     if (title) document.title = "指数数据（在线版）";
@@ -505,9 +518,16 @@
     if (oldUpdate) {
       const fresh = oldUpdate.cloneNode(true);
       fresh.textContent = "刷新最新";
-      fresh.title = "重新加载 GitHub Pages 上的最新数据（每天自动更新）";
+      fresh.title = "强制从服务器重新获取最新公开数据";
       oldUpdate.replaceWith(fresh);
-      fresh.addEventListener("click", () => window.location.reload());
+      fresh.addEventListener("click", () => {
+        fresh.disabled = true;
+        fresh.textContent = "刷新中...";
+        // 唯一查询参数同时绕过页面缓存和 data.json 的 CDN 缓存。
+        const url = new URL(window.location.href);
+        url.searchParams.set("fresh", String(Date.now()));
+        window.location.replace(url.toString());
+      });
     }
   }
 
@@ -515,15 +535,37 @@
   window.addEventListener("DOMContentLoaded", setupPublicActions);
 
   async function bootstrap() {
+    const freshRequested = new URLSearchParams(window.location.search).has("fresh");
+
     // 公开版：直接读取 data.json，不需要密码。
     try {
-      const plainResp = await fetch("./data.json", { cache: "no-store" });
+      // 加时间戳绕过 GitHub Pages 的 max-age=600 缓存
+      const plainResp = await fetch(`./data.json?t=${Date.now()}`, { cache: "no-store" });
       if (plainResp.ok) {
         const payload = await plainResp.json();
         applyPayload(payload);
         if (!readyResolved) {
           readyResolved = true;
           resolveReady(payload);
+        }
+        if (freshRequested) {
+          window.setTimeout(() => {
+            const batch = (payload.indexData && payload.indexData.batch) ||
+              (Array.isArray(payload.batches) ? payload.batches[0] : null) || {};
+            let when = "";
+            if (payload.generatedAt) {
+              const dt = new Date(payload.generatedAt);
+              if (!Number.isNaN(dt.getTime())) {
+                when = ` · 更新于 ${dt.toLocaleString("zh-CN", {
+                  month: "2-digit", day: "2-digit",
+                  hour: "2-digit", minute: "2-digit", hour12: false
+                })}`;
+              }
+            }
+            showOnlineToast(
+              `已获取最新公开数据：${batch.batch_date || "未知日期"} · ${batch.record_count || 0} 条${when}`
+            );
+          }, 500);
         }
         return;
       }
