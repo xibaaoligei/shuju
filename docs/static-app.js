@@ -479,13 +479,38 @@
   // ── 页面装饰 ─────────────────────────────────────────────
   let onlineToastTimer = 0;
 
-  function showOnlineToast(message) {
+  function showOnlineToast(message, duration) {
     const toast = document.getElementById("toast");
     if (!toast) return;
     window.clearTimeout(onlineToastTimer);
     toast.textContent = message;
     toast.classList.add("show");
-    onlineToastTimer = window.setTimeout(() => toast.classList.remove("show"), 3600);
+    if (duration !== 0) {
+      onlineToastTimer = window.setTimeout(() => toast.classList.remove("show"), duration || 3600);
+    }
+  }
+
+  function latestBatchOf(payload) {
+    return (payload && payload.indexData && payload.indexData.batch) ||
+      (payload && Array.isArray(payload.batches) ? payload.batches[0] : null) || {};
+  }
+
+  function updatedAtText(payload) {
+    if (!payload || !payload.generatedAt) return "";
+    const dt = new Date(payload.generatedAt);
+    if (Number.isNaN(dt.getTime())) return "";
+    return ` · 更新于 ${dt.toLocaleString("zh-CN", {
+      month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", hour12: false
+    })}`;
+  }
+
+  function showLatestDataToast(payload) {
+    const batch = latestBatchOf(payload);
+    showOnlineToast(
+      `已获取最新公开数据：${batch.batch_date || "未知日期"} · ${batch.record_count || 0} 条${updatedAtText(payload)}`,
+      5000
+    );
   }
 
   function decoratePage() {
@@ -520,13 +545,33 @@
       fresh.textContent = "刷新最新";
       fresh.title = "强制从服务器重新获取最新公开数据";
       oldUpdate.replaceWith(fresh);
-      fresh.addEventListener("click", () => {
+      fresh.addEventListener("click", async () => {
         fresh.disabled = true;
         fresh.textContent = "刷新中...";
-        // 唯一查询参数同时绕过页面缓存和 data.json 的 CDN 缓存。
-        const url = new URL(window.location.href);
-        url.searchParams.set("fresh", String(Date.now()));
-        window.location.replace(url.toString());
+        showOnlineToast("正在获取最新公开数据...", 0);
+        try {
+          // 唯一查询参数强制绕过手机浏览器和 CDN 的缓存
+          const response = await fetch(`./data.json?t=${Date.now()}`, { cache: "no-store" });
+          if (!response.ok) throw new Error(`服务器返回 HTTP ${response.status}`);
+          const payload = await response.json();
+          applyPayload(payload);
+
+          // 复用主程序的数据加载流程，原地更新，不整页刷新
+          if (typeof window.__shujuReload === "function") {
+            await window.__shujuReload();
+            showLatestDataToast(payload);
+          } else {
+            const url = new URL(window.location.href);
+            url.searchParams.set("fresh", String(Date.now()));
+            window.location.replace(url.toString());
+            return;
+          }
+        } catch (err) {
+          showOnlineToast(`获取最新数据失败：${err && err.message ? err.message : "网络异常"}`);
+        } finally {
+          fresh.disabled = false;
+          fresh.textContent = "刷新最新";
+        }
       });
     }
   }
@@ -549,23 +594,7 @@
           resolveReady(payload);
         }
         if (freshRequested) {
-          window.setTimeout(() => {
-            const batch = (payload.indexData && payload.indexData.batch) ||
-              (Array.isArray(payload.batches) ? payload.batches[0] : null) || {};
-            let when = "";
-            if (payload.generatedAt) {
-              const dt = new Date(payload.generatedAt);
-              if (!Number.isNaN(dt.getTime())) {
-                when = ` · 更新于 ${dt.toLocaleString("zh-CN", {
-                  month: "2-digit", day: "2-digit",
-                  hour: "2-digit", minute: "2-digit", hour12: false
-                })}`;
-              }
-            }
-            showOnlineToast(
-              `已获取最新公开数据：${batch.batch_date || "未知日期"} · ${batch.record_count || 0} 条${when}`
-            );
-          }, 500);
+          window.setTimeout(() => showLatestDataToast(payload), 500);
         }
         return;
       }
