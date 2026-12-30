@@ -508,7 +508,7 @@
   function showLatestDataToast(payload) {
     const batch = latestBatchOf(payload);
     showOnlineToast(
-      `已获取最新公开数据：${batch.batch_date || "未知日期"} · ${batch.record_count || 0} 条${updatedAtText(payload)}`,
+      `已刷新：${batch.batch_date || "未知日期"} · ${batch.record_count || 0} 条${updatedAtText(payload)}`,
       5000
     );
   }

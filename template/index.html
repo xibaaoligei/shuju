@@ -2155,6 +2155,7 @@
       // 供在线公开版做无刷新更新使用
       window.__shujuReload = async function () {
         await loadSources();
+        await loadPreferences();
         await loadPeriods();
         await loadFavorites();
         await loadBatches();
